@@ -6,9 +6,16 @@ on:
     branches:
       - main
 
+permissions: {}
+
 jobs:
   validate:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      update-type: ${{ steps.metadata.outputs.update-type }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -23,3 +30,30 @@ jobs:
 
       - name: Build container image
         run: docker build --tag certbot-dns-scannet:test .
+
+      - name: Dependabot metadata
+        id: metadata
+        if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]'
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+
+  # Merges Dependabot's pull requests once they pass, except major versions: those are for review.
+  merge:
+    needs: validate
+    if: needs.validate.outputs.update-type && needs.validate.outputs.update-type != 'version-update:semver-major'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Approve, merge and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api "repos/$GH_REPO/pulls/$NUMBER/reviews" -f event=APPROVE -f commit_id="$SHA"
+          gh pr merge --squash --delete-branch --match-head-commit "$SHA" "$NUMBER"
+          # A merge with this token starts no workflow, so start the one that publishes the image.
+          gh workflow run publish.yml --ref main
